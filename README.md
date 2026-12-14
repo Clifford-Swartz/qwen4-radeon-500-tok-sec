@@ -1,4 +1,4 @@
-# `qwen4-gfx1100-hip` — Bare-Metal RDNA3 (`gfx1100`) HIP / ISA Superoptimizer for `Qwen4-35B-A3B`
+# `qwen4-radeon-500-tok-sec` — 517+ tok/s `Qwen4-35B-A3B` on a Single Radeon RX 7900 XTX
 
 Bare-metal **ROCm 7.14 (`LLVM 23`) HIP C++ & RDNA3 ISA** inference engine for **`Qwen4-35B-A3B` (`GSQ-RCO-IQ3_XXS` + `Q8_0` DFlash2 + PLE)** on a single consumer **AMD Radeon RX 7900 XTX (`24 GB`, `gfx1100`)** running Linux (`Pop!_OS 26.04 LTS`).
 

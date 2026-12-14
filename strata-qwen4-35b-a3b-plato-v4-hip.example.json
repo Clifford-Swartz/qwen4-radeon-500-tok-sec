@@ -1,6 +1,6 @@
 {
-  "exe": "/path/to/qwen4-gfx1100-hip/start_plato_v4_hip_linux.sh",
-  "cwd": "/path/to/qwen4-gfx1100-hip",
+  "exe": "/path/to/qwen4-radeon-500-tok-sec/start_plato_v4_hip_linux.sh",
+  "cwd": "/path/to/qwen4-radeon-500-tok-sec",
   "model_name": "qwen4-35b-a3b-plato-v4",
   "aliases": [
     "qwen4-35b-a3b-plato-v4-hip",
