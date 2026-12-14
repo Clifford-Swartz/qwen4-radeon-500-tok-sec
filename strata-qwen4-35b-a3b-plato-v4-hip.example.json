@@ -1,0 +1,14 @@
+{
+  "exe": "/path/to/qwen4-gfx1100-hip/start_plato_v4_hip_linux.sh",
+  "cwd": "/path/to/qwen4-gfx1100-hip",
+  "model_name": "qwen4-35b-a3b-plato-v4",
+  "aliases": [
+    "qwen4-35b-a3b-plato-v4-hip",
+    "Qwen4-35B-A3B-Plato-v4",
+    "qwen4-35b-a3b"
+  ],
+  "backend": "qwen4_fast_hip",
+  "mode": "hybrid",
+  "port": 18881,
+  "keep_warm": true
+}

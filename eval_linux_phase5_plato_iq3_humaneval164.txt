@@ -1,0 +1,2 @@
+=== HumanEval-164 Summary (max_new=512, greedy) ===
+  PLATO_IQ3_LINUX: pass@1=150/164 (91.46%) | exact_vs_ref=164/164 | avg_tps= 517.7 | avg_accept=7.175 | wall=74.4s

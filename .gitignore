@@ -1,0 +1,14 @@
+qwen4_fast_iq_hip
+qwen4_fast_iq_hip_714
+build/
+__pycache__/
+*.py[cod]
+*.o
+*.so
+*.gguf
+*.q4iq
+*.bin
+strata-qwen4-35b-a3b-plato-v4-hip.json
+eval_linux_overdrive_*
+eval_linux_phase4_*
+eval_linux_swift_*

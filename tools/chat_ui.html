@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>qwen4_fast — Local Chat</title>
+  <style>
+    :root {
+      --bg: #0a0a0b;
+      --surface: #111113;
+      --surface-hi: #17171a;
+      --border: #202025;
+      --border-hi: #2f2f37;
+      --text: #f4f4f5;
+      --text-2: #a1a1aa;
+      --muted: #686873;
+      --accent: #10b981;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; height: 100%; background: var(--bg); color: var(--text);
+      font-family: var(--sans); -webkit-font-smoothing: antialiased;
+    }
+    body { display: flex; flex-direction: column; }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      padding: 0 20px; height: 54px; flex-shrink: 0;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+    .brand-name { font-family: var(--mono); font-weight: 600; font-size: 0.94rem; letter-spacing: -0.02em; }
+    .brand-sub {
+      font-family: var(--mono); font-size: 0.75rem; color: var(--muted);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .ctl-btn {
+      background: transparent; color: var(--text-2); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 10px; font-size: 0.78rem; font-family: var(--sans);
+      cursor: pointer; transition: border-color 0.12s, color 0.12s, background 0.12s;
+    }
+    .ctl-btn:hover { border-color: var(--border-hi); color: var(--text); background: var(--surface); }
+    .ctl-btn.on { border-color: rgba(16,185,129,0.5); color: var(--accent); }
+
+    main {
+      flex: 1; overflow-y: auto; padding: 28px 20px 18px;
+      display: flex; flex-direction: column;
+    }
+    .thread {
+      width: 100%; max-width: 760px; margin: 0 auto;
+      display: flex; flex-direction: column; gap: 22px; flex: 1;
+    }
+    .empty {
+      margin: auto; text-align: center; max-width: 440px; padding: 36px 0;
+    }
+    .empty h1 { margin: 0 0 8px; font-size: 1.35rem; font-weight: 600; letter-spacing: -0.025em; }
+    .empty p { margin: 0 0 20px; font-size: 0.9rem; color: var(--text-2); line-height: 1.55; }
+    .starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+    .starter {
+      background: var(--surface); border: 1px solid var(--border); color: var(--text-2);
+      border-radius: 8px; padding: 7px 12px; font-size: 0.82rem; cursor: pointer;
+    }
+    .starter:hover { border-color: var(--border-hi); color: var(--text); }
+
+    .msg { display: flex; flex-direction: column; gap: 6px; }
+    .msg.user { align-items: flex-end; }
+    .msg.assistant { align-items: flex-start; }
+    .bubble-user {
+      background: var(--surface-hi); border: 1px solid var(--border);
+      border-radius: 12px; padding: 10px 14px; max-width: 82%;
+      font-size: 0.94rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word;
+    }
+    .assistant-body {
+      width: 100%; font-size: 0.95rem; line-height: 1.65; color: var(--text); word-break: break-word;
+    }
+    .assistant-body p { margin: 0 0 10px; }
+    .assistant-body p:last-child { margin-bottom: 0; }
+    .assistant-body code {
+      font-family: var(--mono); font-size: 0.84em; background: var(--surface-hi);
+      border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px;
+    }
+    .code-wrap {
+      margin: 10px 0; background: #070709; border: 1px solid var(--border);
+      border-radius: 8px; overflow: hidden;
+    }
+    .code-top {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 5px 10px; border-bottom: 1px solid var(--border);
+      font-family: var(--mono); font-size: 0.72rem; color: var(--muted);
+    }
+    .code-copy {
+      background: transparent; border: none; color: var(--text-2);
+      font-size: 0.72rem; cursor: pointer; padding: 2px 6px; border-radius: 4px;
+    }
+    .code-copy:hover { color: var(--text); background: var(--surface-hi); }
+    .code-wrap pre {
+      margin: 0; padding: 12px; overflow-x: auto;
+      font-family: var(--mono); font-size: 0.82rem; line-height: 1.5; color: #e4e4e7;
+    }
+    .code-wrap pre code { background: none; border: none; padding: 0; font-size: inherit; }
+
+    details.think-box {
+      width: 100%; border-left: 2px solid var(--border-hi); padding-left: 12px; margin-bottom: 6px;
+    }
+    details.think-box summary {
+      cursor: pointer; list-style: none; font-size: 0.78rem; font-family: var(--mono);
+      color: var(--muted); user-select: none;
+    }
+    details.think-box summary::-webkit-details-marker { display: none; }
+    details.think-box summary:hover { color: var(--text-2); }
+    .think-content {
+      margin-top: 6px; font-size: 0.84rem; line-height: 1.55; color: var(--text-2);
+      white-space: pre-wrap; word-break: break-word;
+    }
+    .meta-line {
+      font-family: var(--mono); font-size: 0.72rem; color: var(--muted);
+    }
+
+    footer {
+      border-top: 1px solid var(--border); padding: 14px 20px 18px; flex-shrink: 0;
+      background: var(--bg);
+    }
+    .composer {
+      width: 100%; max-width: 760px; margin: 0 auto;
+      display: flex; align-items: flex-end; gap: 10px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+      padding: 8px 10px 8px 14px;
+    }
+    .composer:focus-within { border-color: var(--border-hi); }
+    textarea {
+      flex: 1; background: transparent; border: none; outline: none; color: var(--text);
+      font-family: var(--sans); font-size: 0.94rem; line-height: 1.45;
+      resize: none; max-height: 180px; padding: 4px 0;
+    }
+    textarea::placeholder { color: var(--muted); }
+    .send-btn {
+      background: var(--accent); color: #04160f; border: none; border-radius: 7px;
+      padding: 7px 14px; font-size: 0.84rem; font-weight: 600; cursor: pointer; flex-shrink: 0;
+    }
+    .send-btn:hover { opacity: 0.92; }
+    .send-btn.stop { background: var(--surface-hi); color: var(--text); border: 1px solid var(--border-hi); }
+    .send-btn:disabled { opacity: 0.4; cursor: default; }
+    .foot-hint {
+      width: 100%; max-width: 760px; margin: 7px auto 0;
+      display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--muted);
+      font-family: var(--mono);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span class="brand-name">qwen4_fast</span>
+      <span class="brand-sub" id="backendInfo">local · connecting...</span>
+    </div>
+    <div class="controls">
+      <button type="button" class="ctl-btn on" id="thinkBtn" title="Toggle Qwen4 thinking mode">Think: High</button>
+      <button type="button" class="ctl-btn" id="clearBtn">New chat</button>
+    </div>
+  </header>
+
+  <main id="scrollArea">
+    <div class="thread" id="thread">
+      <div class="empty" id="emptyState">
+        <h1>Qwen4-35B-A3B, running locally.</h1>
+        <p>100% private on your GPU. Zero cloud fees. Same server also powers OpenCode at <code>/v1</code>.</p>
+        <div class="starters">
+          <button type="button" class="starter" data-q="Write a clean Python script to batch-rename photos by EXIF date.">Batch-rename photos script</button>
+          <button type="button" class="starter" data-q="Explain how speculative decoding speeds up LLMs without changing the output.">How speculative decoding works</button>
+          <button type="button" class="starter" data-q="Write a fast C++17 LRU cache with O(1) get and put.">C++17 LRU cache</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <form class="composer" id="form">
+      <textarea id="input" rows="1" placeholder="Message Qwen4-35B-A3B..." autocomplete="off"></textarea>
+      <button type="submit" class="send-btn" id="sendBtn">Send</button>
+    </form>
+    <div class="foot-hint">
+      <span>Enter to send · Shift+Enter for newline</span>
+      <span>OpenAI API: <span id="apiUrl">/v1</span></span>
+    </div>
+  </footer>
+
+  <script>
+    const thread = document.getElementById('thread');
+    const scrollArea = document.getElementById('scrollArea');
+    const emptyState = document.getElementById('emptyState');
+    const form = document.getElementById('form');
+    const input = document.getElementById('input');
+    const sendBtn = document.getElementById('sendBtn');
+    const thinkBtn = document.getElementById('thinkBtn');
+    const clearBtn = document.getElementById('clearBtn');
+    const backendInfo = document.getElementById('backendInfo');
+    document.getElementById('apiUrl').textContent = location.origin + '/v1';
+
+    let modelId = 'qwen4-35b-a3b';
+    let reasoningEffort = 'high';
+    let history = [];
+    let abortCtrl = null;
+
+    fetch('/health').then(r => r.json()).then(d => {
+      if (d.model) modelId = d.model;
+      backendInfo.textContent = d.backend || 'local GPU';
+    }).catch(() => { backendInfo.textContent = 'local'; });
+
+    thinkBtn.addEventListener('click', () => {
+      reasoningEffort = reasoningEffort === 'high' ? 'off' : 'high';
+      thinkBtn.textContent = reasoningEffort === 'high' ? 'Think: High' : 'Think: Off';
+      thinkBtn.classList.toggle('on', reasoningEffort === 'high');
+    });
+
+    clearBtn.addEventListener('click', () => {
+      if (abortCtrl) abortCtrl.abort();
+      history = [];
+      thread.innerHTML = '';
+      thread.appendChild(emptyState);
+      emptyState.style.display = '';
+      input.focus();
+    });
+
+    document.querySelectorAll('.starter').forEach(btn => {
+      btn.addEventListener('click', () => {
+        input.value = btn.dataset.q;
+        sendMessage();
+      });
+    });
+
+    input.addEventListener('input', () => {
+      input.style.height = 'auto';
+      input.style.height = Math.min(input.scrollHeight, 180) + 'px';
+    });
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    });
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (abortCtrl) { abortCtrl.abort(); return; }
+      sendMessage();
+    });
+
+    function esc(s) {
+      return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+    }
+
+    function renderMarkdown(text) {
+      const parts = text.split(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g);
+      let html = '';
+      for (let i = 0; i < parts.length; i += 3) {
+        const plain = parts[i] || '';
+        if (plain) {
+          const blocks = plain.split(/\n{2,}/).filter(Boolean);
+          for (const b of blocks) {
+            let line = esc(b)
+              .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+              .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+              .replace(/\n/g, '<br>');
+            html += `<p>${line}</p>`;
+          }
+        }
+        if (i + 2 < parts.length) {
+          const lang = esc(parts[i + 1] || 'code');
+          const code = parts[i + 2];
+          html += `<div class="code-wrap"><div class="code-top"><span>${lang}</span><button type="button" class="code-copy" onclick="copyCode(this)">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
+        }
+      }
+      return html || '<p></p>';
+    }
+
+    window.copyCode = function(btn) {
+      const code = btn.closest('.code-wrap').querySelector('code').textContent;
+      navigator.clipboard?.writeText(code);
+      btn.textContent = 'Copied';
+      setTimeout(() => btn.textContent = 'Copy', 1400);
+    };
+
+    async function sendMessage() {
+      const text = input.value.trim();
+      if (!text || abortCtrl) return;
+      emptyState.style.display = 'none';
+      input.value = '';
+      input.style.height = 'auto';
+
+      history.push({ role: 'user', content: text });
+
+      const uEl = document.createElement('div');
+      uEl.className = 'msg user';
+      uEl.innerHTML = `<div class="bubble-user">${esc(text)}</div>`;
+      thread.appendChild(uEl);
+
+      const aEl = document.createElement('div');
+      aEl.className = 'msg assistant';
+      const thinkBox = document.createElement('details');
+      thinkBox.className = 'think-box';
+      thinkBox.style.display = 'none';
+      thinkBox.innerHTML = '<summary>Thinking...</summary><div class="think-content"></div>';
+      const thinkTextEl = thinkBox.querySelector('.think-content');
+      const thinkSumEl = thinkBox.querySelector('summary');
+      const bodyEl = document.createElement('div');
+      bodyEl.className = 'assistant-body';
+      const metaEl = document.createElement('div');
+      metaEl.className = 'meta-line';
+      aEl.append(thinkBox, bodyEl, metaEl);
+      thread.appendChild(aEl);
+      scrollArea.scrollTop = scrollArea.scrollHeight;
+
+      abortCtrl = new AbortController();
+      sendBtn.textContent = 'Stop';
+      sendBtn.classList.add('stop');
+
+      let accThink = '';
+      let accContent = '';
+      let compTokens = 0;
+      const tStart = performance.now();
+      let tFirst = 0;
+
+      try {
+        const resp = await fetch('/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: abortCtrl.signal,
+          body: JSON.stringify({
+            model: modelId,
+            messages: history,
+            stream: true,
+            stream_options: { include_usage: true },
+            reasoning_effort: reasoningEffort,
+          }),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split('\n');
+          buf = lines.pop() || '';
+          for (const raw of lines) {
+            const line = raw.trim();
+            if (!line.startsWith('data: ')) continue;
+            const data = line.slice(6);
+            if (data === '[DONE]') continue;
+            const obj = JSON.parse(data);
+            if (obj.usage && obj.usage.completion_tokens) compTokens = obj.usage.completion_tokens;
+            const delta = obj.choices?.[0]?.delta || {};
+            if (delta.reasoning_content) {
+              if (!tFirst) tFirst = performance.now();
+              thinkBox.style.display = '';
+              accThink += delta.reasoning_content;
+              thinkTextEl.textContent = accThink;
+            }
+            if (delta.content) {
+              if (!tFirst) tFirst = performance.now();
+              if (accThink) thinkSumEl.textContent = 'Thought process';
+              accContent += delta.content;
+              bodyEl.innerHTML = renderMarkdown(accContent);
+            }
+            scrollArea.scrollTop = scrollArea.scrollHeight;
+          }
+        }
+        const elapsed = Math.max(0.001, (performance.now() - (tFirst || tStart)) / 1000);
+        if (accThink) thinkSumEl.textContent = 'Thought process';
+        if (compTokens > 0) {
+          metaEl.textContent = `${compTokens} tokens · ${(compTokens / elapsed).toFixed(0)} tok/s`;
+        }
+        history.push({ role: 'assistant', content: accContent });
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          bodyEl.innerHTML = `<p style="color:#f87171">Error: ${esc(String(err.message || err))}</p>`;
+        } else if (accContent) {
+          history.push({ role: 'assistant', content: accContent });
+        }
+      } finally {
+        abortCtrl = null;
+        sendBtn.textContent = 'Send';
+        sendBtn.classList.remove('stop');
+        input.focus();
+      }
+    }
+  </script>
+</body>
+</html>
