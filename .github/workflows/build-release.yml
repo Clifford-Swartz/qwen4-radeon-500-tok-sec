@@ -12,14 +12,9 @@ permissions:
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.8.0-devel-ubuntu24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install CUDA Toolkit 12.8 (compiler + cublas)
-        uses: Jimver/cuda-toolkit@v0.2.36
-        with:
-          cuda: '12.8.0'
-          sub-packages: '["cuda-nvcc", "cuda-cudart-dev", "libcublas-dev", "cuda-cccl"]'
 
       - name: Compile multi-arch qwen4_fast_iq (sm_86 + sm_89 + sm_120)
         run: |
@@ -42,19 +37,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install CUDA Toolkit 12.8
-        uses: Jimver/cuda-toolkit@v0.2.36
-        with:
-          cuda: '12.8.0'
-          method: 'local'
-          sub-packages: '["nvcc_12.8", "cudart_12.8", "cublas_12.8", "cublas_dev_12.8"]'
+      - name: Install CUDA 12.8 Compiler & cuBLAS via Official NVIDIA Network Installer
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o cuda_net.exe "https://developer.download.nvidia.com/compute/cuda/12.8.0/network_installers/cuda_12.8.0_windows_network.exe"
+          $p = Start-Process -FilePath ".\cuda_net.exe" -ArgumentList "-s -n nvcc_12.8 cudart_12.8 cccl_12.8 cublas_12.8 cublas_dev_12.8" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            throw "CUDA network installer failed with exit code $($p.ExitCode)"
+          }
+          $cudaRoot = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8"
+          if (-not (Test-Path "$cudaRoot\bin\nvcc.exe")) {
+            throw "nvcc.exe not found at $cudaRoot\bin\nvcc.exe"
+          }
+          echo "CUDA_PATH=$cudaRoot" >> $env:GITHUB_ENV
+          echo "$cudaRoot\bin" >> $env:GITHUB_PATH
 
       - name: Compile Windows fatbin qwen4_fast_iq.exe (RTX 30xx/40xx/50xx + --duplex-bridge)
         shell: cmd
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          nvcc --version
-          nvcc -O3 -std=c++17 --use_fast_math -D_CRT_SECURE_NO_WARNINGS ^
+          "%CUDA_PATH%\bin\nvcc.exe" --version
+          "%CUDA_PATH%\bin\nvcc.exe" -O3 -std=c++17 --use_fast_math -D_CRT_SECURE_NO_WARNINGS ^
             -gencode arch=compute_86,code=sm_86 ^
             -gencode arch=compute_89,code=sm_89 ^
             -gencode arch=compute_120,code=sm_120 ^
