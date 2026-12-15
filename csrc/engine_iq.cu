@@ -31,6 +31,8 @@
 #include <mutex>
 #include <condition_variable>
 #ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
 #define fseeko _fseeki64
 #define ftello _ftelli64
 #else
@@ -3358,7 +3360,14 @@ int main(int argc, char** argv) {
 
     int duplex_bin_fd = -1;
     if (duplex_bridge) {
-#ifndef _WIN32
+#ifdef _WIN32
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
+        duplex_bin_fd = _dup(_fileno(stdout));
+        if (duplex_bin_fd >= 0) _setmode(duplex_bin_fd, _O_BINARY);
+        int devnull = _open("NUL", _O_WRONLY);
+        if (devnull >= 0) { _dup2(devnull, _fileno(stdout)); _close(devnull); }
+#else
         duplex_bin_fd = dup(STDOUT_FILENO);
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) { dup2(devnull, STDOUT_FILENO); close(devnull); }
@@ -3373,7 +3382,11 @@ int main(int argc, char** argv) {
     if (profile_step) eng.profile_step_latency();
 
     if (duplex_bridge) {
+#ifdef _WIN32
+        FILE* bin_out = (duplex_bin_fd >= 0) ? _fdopen(duplex_bin_fd, "wb") : stdout;
+#else
         FILE* bin_out = (duplex_bin_fd >= 0) ? fdopen(duplex_bin_fd, "wb") : stdout;
+#endif
         eng.reset_state();
         fprintf(stderr, "READY %d %d %d\n", HIDDEN_SIZE, VOCAB_SIZE, duplex_pad_id);
         fflush(stderr);
