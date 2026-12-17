@@ -36,6 +36,7 @@ Q4IQ_VERSION = 1
 GGML_TYPE_F32 = 0
 GGML_TYPE_F16 = 1
 GGML_TYPE_Q8_0 = 8
+GGML_TYPE_Q6_K = 14
 GGML_TYPE_BF16 = 30
 
 NUM_LAYERS = 40
@@ -207,9 +208,104 @@ def quant_q8_0(arr: np.ndarray) -> bytes:
     return out.tobytes()
 
 
+def dequant_q6_k(raw: bytes | memoryview, shape: tuple[int, ...]) -> np.ndarray:
+    numel = int(np.prod(shape))
+    nb = numel // 256
+    buf = np.frombuffer(raw, dtype=np.uint8).reshape(nb, 210)
+    ql = buf[:, :128].reshape(nb, 2, 64)
+    qh = buf[:, 128:192].reshape(nb, 2, 32)
+    sc = buf[:, 192:208].view(np.int8).reshape(nb, 16, 1).astype(np.float32)
+    d = buf[:, 208:210].copy().view(np.float16).astype(np.float32).reshape(nb, 1, 1)
+
+    q1 = ((ql[:, :, :32] & 0x0F) | (((qh >> 0) & 0x03) << 4)).astype(np.int16) - 32
+    q2 = ((ql[:, :, 32:] & 0x0F) | (((qh >> 2) & 0x03) << 4)).astype(np.int16) - 32
+    q3 = ((ql[:, :, :32] >> 4) | (((qh >> 4) & 0x03) << 4)).astype(np.int16) - 32
+    q4 = ((ql[:, :, 32:] >> 4) | (((qh >> 6) & 0x03) << 4)).astype(np.int16) - 32
+    q = np.stack([q1, q2, q3, q4], axis=2).reshape(nb, 16, 16).astype(np.float32)
+    return (d * sc * q).reshape(shape)
+
+
+def quant_q6_k(arr: np.ndarray, raw_ref: bytes | memoryview | None = None) -> bytes:
+    x = np.ascontiguousarray(arr, dtype=np.float32).reshape(-1, 16, 16)
+    nb = x.shape[0]
+    x_min = np.min(x, axis=2)
+    x_max = np.max(x, axis=2)
+    use_min = np.abs(x_min) >= np.abs(x_max)
+    base_s = np.where(
+        use_min,
+        np.maximum(-x_min / np.float32(32.0), x_max / np.float32(31.0)),
+        -np.maximum(x_max / np.float32(32.0), -x_min / np.float32(31.0)),
+    )
+    best_sub_s = base_s.copy()
+    best_sub_err = np.full((nb, 16), np.inf, dtype=np.float32)
+    for mult in (0.94, 0.97, 1.00, 1.03, 1.06):
+        cand_s = base_s * np.float32(mult)
+        inv_s = np.zeros_like(cand_s)
+        np.divide(np.float32(1.0), cand_s, out=inv_s, where=(cand_s != 0.0))
+        q_c = np.clip(np.rint(x * inv_s[:, :, None]), -32, 31)
+        err = np.sum((x - cand_s[:, :, None] * q_c) ** 2, axis=2)
+        better = err < best_sub_err
+        best_sub_err = np.where(better, err, best_sub_err)
+        best_sub_s = np.where(better, cand_s, best_sub_s)
+
+    def _encode_with_d(d_f16_vec: np.ndarray):
+        d = d_f16_vec.astype(np.float32)
+        inv_d = np.zeros_like(d)
+        np.divide(np.float32(1.0), d, out=inv_d, where=(d != 0.0))
+        sc0 = np.clip(np.rint(best_sub_s * inv_d[:, None]), -128, 127).astype(np.int16)
+        best_sc = sc0.astype(np.int8)
+        best_q = np.zeros((nb, 16, 16), dtype=np.int16)
+        b_err = np.full((nb, 16), np.inf, dtype=np.float32)
+        for delta_sc in (-1, 0, 1):
+            sc_c = np.clip(sc0 + delta_sc, -128, 127).astype(np.int8)
+            eff = d[:, None, None] * sc_c.astype(np.float32)[:, :, None]
+            inv_e = np.zeros_like(eff)
+            np.divide(np.float32(1.0), eff, out=inv_e, where=(eff != 0.0))
+            qc = np.clip(np.rint(x * inv_e), -32, 31).astype(np.int16)
+            err = np.sum((x - eff * qc.astype(np.float32)) ** 2, axis=2)
+            imp = err < b_err
+            b_err = np.where(imp, err, b_err)
+            best_sc = np.where(imp, sc_c, best_sc)
+            best_q = np.where(imp[:, :, None], qc, best_q)
+        return d_f16_vec, best_sc, best_q, np.sum(b_err, axis=1)
+
+    abs_s = np.abs(best_sub_s)
+    idx_max = np.argmax(abs_s, axis=1)
+    max_s = best_sub_s[np.arange(nb), idx_max]
+    max_abs = abs_s[np.arange(nb), idx_max]
+    nz = max_abs > np.float32(1e-15)
+    d_new = np.where(nz, -max_s / np.float32(128.0), np.float32(0.0)).astype(np.float16)
+    d_best, sc_best, q_best, err_best = _encode_with_d(d_new)
+
+    if raw_ref is not None:
+        buf_ref = np.frombuffer(raw_ref, dtype=np.uint8).reshape(nb, 210)
+        d_old = buf_ref[:, 208:210].copy().view(np.float16).reshape(nb)
+        d2, sc2, q2, err2 = _encode_with_d(d_old)
+        use_old = err2 <= err_best
+        d_best = np.where(use_old, d2, d_best)
+        sc_best = np.where(use_old[:, None], sc2, sc_best)
+        q_best = np.where(use_old[:, None, None], q2, q_best)
+
+    L = (q_best + 32).astype(np.uint8).reshape(nb, 2, 4, 32)
+    L1, L2, L3, L4 = L[:, :, 0, :], L[:, :, 1, :], L[:, :, 2, :], L[:, :, 3, :]
+    ql = np.empty((nb, 2, 64), dtype=np.uint8)
+    ql[:, :, :32] = (L1 & 0x0F) | ((L3 & 0x0F) << 4)
+    ql[:, :, 32:] = (L2 & 0x0F) | ((L4 & 0x0F) << 4)
+    qh = (L1 >> 4) | ((L2 >> 4) << 2) | ((L3 >> 4) << 4) | ((L4 >> 4) << 6)
+
+    out = np.empty((nb, 210), dtype=np.uint8)
+    out[:, :128] = ql.reshape(nb, 128)
+    out[:, 128:192] = qh.reshape(nb, 64)
+    out[:, 192:208] = sc_best.view(np.uint8)
+    out[:, 208:210] = d_best.view(np.uint8).reshape(nb, 2)
+    return out.tobytes()
+
+
 def decode_raw_f32(raw: bytes | memoryview, tt: int, shape: tuple[int, ...]) -> np.ndarray:
     if tt == GGML_TYPE_Q8_0:
         return dequant_q8_0(raw, shape)
+    if tt == GGML_TYPE_Q6_K:
+        return dequant_q6_k(raw, shape)
     if tt == GGML_TYPE_F32:
         return np.frombuffer(raw, dtype=np.float32).reshape(shape).copy()
     if tt == GGML_TYPE_F16:
@@ -217,12 +313,14 @@ def decode_raw_f32(raw: bytes | memoryview, tt: int, shape: tuple[int, ...]) -> 
     if tt == GGML_TYPE_BF16:
         u16 = np.frombuffer(raw, dtype=np.uint16).reshape(shape)
         return (u16.astype(np.uint32) << 16).view(np.float32)
-    raise ValueError(f"Unsupported surgical tensor type {tt} (expected Q8_0=8, F32=0, F16=1, BF16=30)")
+    raise ValueError(f"Unsupported surgical tensor type {tt} (expected Q8_0=8, Q6_K=14, F32=0, F16=1, BF16=30)")
 
 
-def encode_raw_f32(arr: np.ndarray, tt: int) -> bytes:
+def encode_raw_f32(arr: np.ndarray, tt: int, raw_ref: bytes | memoryview | None = None) -> bytes:
     if tt == GGML_TYPE_Q8_0:
         return quant_q8_0(arr)
+    if tt == GGML_TYPE_Q6_K:
+        return quant_q6_k(arr, raw_ref=raw_ref)
     if tt == GGML_TYPE_F32:
         return np.ascontiguousarray(arr, dtype=np.float32).tobytes()
     if tt == GGML_TYPE_F16:
@@ -355,6 +453,8 @@ def parse_gguf_header(path: Path) -> tuple[int, dict[str, dict]]:
             numel = int(np.prod(c_shape))
             if ttype == GGML_TYPE_Q8_0:
                 nbytes = (numel // 32) * 34
+            elif ttype == GGML_TYPE_Q6_K:
+                nbytes = (numel // 256) * 210
             elif ttype == GGML_TYPE_F32:
                 nbytes = numel * 4
             elif ttype in (GGML_TYPE_F16, GGML_TYPE_BF16):
@@ -461,16 +561,19 @@ def run_selfcheck(src: Path, include_routers: bool = True, include_sh_gate: bool
     bad_types = []
     bad_shapes = []
     q8_cnt = 0
+    q6_cnt = 0
     f32_cnt = 0
     total_patch_bytes = 0
     for t_name, d_arr in mapped.items():
         info = tensors[t_name]
-        if info["type"] not in (GGML_TYPE_Q8_0, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16):
+        if info["type"] not in (GGML_TYPE_Q8_0, GGML_TYPE_Q6_K, GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16):
             bad_types.append((t_name, info["type"]))
         if info["shape"] != d_arr.shape:
             bad_shapes.append((t_name, info["shape"], d_arr.shape))
         if info["type"] == GGML_TYPE_Q8_0:
             q8_cnt += 1
+        elif info["type"] == GGML_TYPE_Q6_K:
+            q6_cnt += 1
         elif info["type"] == GGML_TYPE_F32:
             f32_cnt += 1
         total_patch_bytes += info["nbytes"]
@@ -505,7 +608,7 @@ def run_selfcheck(src: Path, include_routers: bool = True, include_sh_gate: bool
     dt = time.perf_counter() - t0
     print(f"Self-check on {src.name} (format={fmt.upper()}, {len(tensors)} total file tensors):")
     print(f"  Mapped {len(expected)}/{len(expected)} unfused surgical matrices -> {len(mapped)} physical tensors "
-          f"(Q8_0={q8_cnt}, F32={f32_cnt}, patch_footprint={total_patch_bytes / (1024**2):.1f} MiB) in {dt:.3f}s")
+          f"(Q8_0={q8_cnt}, Q6_K={q6_cnt}, F32={f32_cnt}, patch_footprint={total_patch_bytes / (1024**2):.1f} MiB) in {dt:.3f}s")
     print(f"  HF key normalization ({len(hf_expected)} params): {hf_norm_ok} | F32 router byte-exact: {f32_exact}")
     print(f"  Q8_0 re-encode drift: max_err={q8_max_err:.3e} (max_block_lsb={max_lsb:.3e}, worst_block={q8_max_lsb_frac:.4f} LSB; zero-delta=0.0 exact skip)")
     if bad_types or bad_shapes or not hf_norm_ok or not f32_exact or q8_max_lsb_frac > 0.55:
@@ -558,7 +661,7 @@ def apply_surgical_patch(
             w = decode_raw_f32(raw, info["type"], info["shape"])
             rel = float(d_norm / (np.linalg.norm(w) + 1e-12))
             max_rel = max(max_rel, rel)
-            new_raw = encode_raw_f32(w + delta, info["type"])
+            new_raw = encode_raw_f32(w + delta, info["type"], raw_ref=raw)
             assert len(new_raw) == info["nbytes"]
             f.seek(base_off + info["offset"])
             f.write(new_raw)

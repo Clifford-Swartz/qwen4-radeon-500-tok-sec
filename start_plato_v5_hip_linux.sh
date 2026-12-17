@@ -17,6 +17,7 @@ MODEL_FILE="${MODEL_FILE:-${EXT4_DIR}/plato_v5_iq3xxs.q4iq}"
 [[ -f "$MODEL_FILE" ]] || MODEL_FILE="${MODELS_DIR}/qwen4_fast/plato_v5_iq3xxs.q4iq"
 
 PLE_FILE="${PLE_FILE:-${EXT4_DIR}/ple_iq4_nl.gguf}"
+[[ -f "$PLE_FILE" ]] || PLE_FILE="${EXT4_DIR}/ple_iq4_nl.gguf_file"
 [[ -f "$PLE_FILE" ]] || PLE_FILE="${MODELS_DIR}/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
 
 DFLASH_FILE="${DFLASH_FILE:-${EXT4_DIR}/dflash2_plato_v4_q4.q4iq}"
@@ -37,12 +38,13 @@ PYTHON_BIN="${PYTHON_BIN:-$HOME/venvs/qwen4/bin/python}"
 [[ -x "$PYTHON_BIN" ]] || PYTHON_BIN="python3"
 BIN="${SCRIPT_DIR}/qwen4_fast_iq_hip_714"
 
+VRAM_RESERVE_MB="${VRAM_RESERVE_MB:-2048}"
 ENGINE_CMD="\"${BIN}\" \
   --model \"${MODEL_FILE}\" \
   --ple-gguf \"${PLE_FILE}\" \
   --dflash \"${DFLASH_FILE}\" \
   --expert-profile \"${EXP_PROF}\" \
-  --kv bf16 --max-seq 65536 --vram-reserve-mb 1024 --serve-stdin"
+  --kv bf16 --max-seq 65536 --vram-reserve-mb ${VRAM_RESERVE_MB} --serve-stdin"
 
 IDLE_UNLOAD_SEC="${IDLE_UNLOAD_SEC:-1200}"
 echo "Starting Qwen4-35B-A3B-Plato-v5 (Pop!_OS ROCm 7.14 Phase 6 Fast-Load, mode=${MODE}, idle_unload=${IDLE_UNLOAD_SEC}s) on http://127.0.0.1:${PORT}/v1 ..."
