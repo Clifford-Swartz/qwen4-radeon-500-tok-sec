@@ -142,3 +142,57 @@ The combination of ROCm 7.14, kernel fusion, and zero-spill register tuning comp
 
 - **Two-Gear 80 ms Full-Duplex Voice (`Plato-v3-Duplex` + Bit-Exact `op=3` Snapshot):** Frozen Nemotron 0.6B cache-aware audio streamer + `UserChannelFusion` + `CausalAudioYieldHead` run inside `qwen4_fast_iq_hip_714 --duplex-bridge` at `~8–10 ms` per `80 ms` frame (`<13%` GPU duty cycle, instant AirPods PipeWire barge-in via Kokoro ONNX streaming TTS). When spoken turns require tools, code, or hardware control, an in-model Qwen4 router triggers `op=3` Gear-2 (`max_diff = 0.0` host snapshot of KV/GDN/PLE recurrent state → unthrottled `500+ tok/s` speculative tool loop → bit-exact voice restore).
 - **Native Rust `JAC` (`jac-rs`) Bare-Metal Linux Gauntlet (`235–285 tok/s` Multi-Tool Agent Loops):** `Effort: Auto` + persistent prefix caching (`0.018 s` TTFT) drives pure-Rust COSMIC Wayland computer-use (`<98 ms` capture + AT-SPI Set-of-Mark), Poppler AES-256 datasheet search, Grade-A PCB placement + auto-routing (`108` tracks in `81 ms`, `0` KiCad 9.0.8 DRC errors), and 8-tool hardware-in-the-loop ARM Cortex-M0+ GCC compilation + `Renode v1.17.1` digital twin hot-flashing (`PP:EXIT 0`), with `350 ms` automatic VRAM handoff between text/EDA and full-duplex voice.
+
+---
+
+## 7. Phase 6: Dynamic Shortlist Speculation, Pre-Softmax Routing & 5,491 tok/s Bare-Metal Cold Prefill
+
+> **Phase 6 Executive Summary:** Drawing algorithmic inspiration from [`satellitedown/qwengine`](https://github.com/satellitedown/qwengine) (`v2.0/2.1`, Apache-2.0) and engineering new bare-metal RDNA3 (`gfx1100`) Wave32 WMMA and Infinity Cache optimizations, Phase 6 attacks three remaining walls on the RX 7900 XTX: (1) `DFlash2`'s `248,320`-token LM-head thrashing the `96 MB` Infinity Cache on every draft step, (2) redundant post-softmax router barriers and `40×` multi-token MoE activation staging overhead, and (3) a hidden `rocBLAS` mixed-precision `BF16 × BF16 → FP32` scalar fallback + single-use `128 MiB` `d_moe_part8` Infinity Cache pollution during cold prefill. Phase 6 cuts `DFlash2` draft latency by **`24.5%`** (`1.606 → 1.290 ms`), `40× MoE T=8` by **`14.4%`** (`3.918 → 3.424 ms`), and `DF+Verify` mega-step to **`12.029 ms`**, while boosting **Official `HumanEval-164` (`DFLASH2`) to `525.7 tok/s` avg / `599.0 tok/s` peak at `92.68% pass@1` (`152 / 164`)**, **`HumanEval-40` Full-Regen to `541.5 avg / 598.3 peak` (`DFLASH2`) and `657.9 avg / 934.6 peak` (`HYBRID`)**, and **cold raw prefill to `5,490.9 / 5,401.5 / 5,291.7 tok/s`** at `2K / 4K / 7.5K` (`6,167 tok/s` pure `B=2048` target body, **`+20.2%` to `+37.1%` faster** than Phase 5)—all with **`3,015 / 3,015` (`100%` `0-DIFF`)** lossless verification parity.
+
+### 7.1 `DFlash2` `96K` `cl100k_base` Shortlist + 512-Token Dynamic Supplement + 4-Bit MLP
+
+1. **Empirical Qwen4 `248,320` BPE Audit & Dynamic Supplement ([csrc/kernels_iq_w4.cuh](csrc/kernels_iq_w4.cuh), [csrc/engine_iq.cu](csrc/engine_iq.cu)):**
+   - Primary-source inspection of Qwen4's `tokenizer.json` showed why naive `32K` truncation hurts code acceptance (`avg_accept` drops `7.30 → 6.10`): Qwen4 places `100%` of its `cl100k_base` ASCII/English/Code merge table across `ID 0 .. 95,999`, followed by a pure CJK block (`ID 96,256 .. 151,642` has `0` ASCII tokens), an extended Latin/multilingual tail (`ID 151,643 .. 248,031`), and special control tokens (`ID 248,032 .. 248,319`).
+   - Setting `--df-vocab 96000` (default) + always-included control tokens (`248,032 .. 248,319`) + a contiguous **512-token (`32`-tile) dynamic prompt & rolling verified-output supplement** (`seed_df_prompt_supplement`, `update_df_rolling_supplement`, and `k_df_gather_supp_q4` at `14 VGPRs, 0 spills`) shrinks active DFlash2 LM-head reads by **`61%`** (keeping draft reads inside the `96 MB` Infinity Cache without evicting target Layer-0 weights) while dynamically covering extended BPE tokens (`'cata'`, `'ELLO'`, `'ehl'`, `'enam'`, `' vise'`, multilingual text, and rare identifiers) with zero acceptance loss (`avg_accept = 7.152–7.359`, `0` prompts `< 4.5` accept on `HumanEval-164`).
+2. **Zero-Barrier Per-Warp LM-Head + On-GPU `Q4_0` MLP + VRAM Codebooks + Fused `conv_proj`:**
+   - Rewrote `k_df_lmhead_topk16_stage1_packed` with LDS `s_x[7][64]`, zero-barrier per-warp tile partitions, and a 16-lane subwarp butterfly register-queue merge (`74 VGPRs`, `21,504 B` LDS = `3` blocks/CU, `0` spills).
+   - Added on-GPU `Q8_0 → s8tc_tile_q4_0` repacking for DFlash2 `.gu` and `.dn` MLP matrices (`--df-q4-mlp`, default `true`, cached in `.prepack` flag bit `8u`, shrinking DFlash2 slab VRAM from `281.5 → 191.5 MiB`), moved `sel.pred_cb + sel.succ_cb` (`242.5 MiB`) into VRAM on `>= 20 GiB` GPUs (eliminating 14 dependent PCIe round-trips inside `k_df_selector_greedy_iq`), and fused `BF16` WMMA `conv_proj` + `side=0` grouped depthwise conv + `Q8_1` into `k_df_bf16_cproj_grouped_conv_q8` (`33 VGPRs`, `-10` launches/draft).
+
+### 7.2 1-Barrier Pre-Softmax Router, Coalesced `uint32_t` MoE Staging & `MADV_WILLNEED` / Async `ple_stream`
+
+1. **1-Barrier Pre-Softmax Top-8 Router (`k_router_topk8_1bar_iq` & `k_router_topk8_fused_group_iq`):**
+   - Since $\exp(\cdot)$ is strictly monotonic, Top-8 expert indices are invariant to full-256 softmax normalization. Each of the 8 warps selects its local Top-8 directly on raw FP32 logits in registers (zero barriers), writes `64` candidates to LDS, and Warp 0 selects the global Top-8 and computes an 8-element softmax (`-80` block barriers/step, `-97%` `__expf`/`fdiv`, `100%` bit-exact `0-DIFF`).
+2. **Coalesced `s_x` MoE Staging, Dual `BF16` PLE GEMV & Exact `FP32` Commit:**
+   - Replaced strided struct copies in `k_moe_gu_silu_q8_grouped_v2` with 256-thread coalesced `uint32_t` LDS loads (`40× MoE T=8` cut from `3.918 → 3.424 ms`), widened `k_moe_down_t1` to 64 rows/block, fused `w_ple_key` + `w_ple_val` into `k_bf16_tc_dual_16r_sk4`, and standardized `commit_verify_state_body` on exact `FP32` `k_gdn_recurrence_iq` across all `n_acc = 1..128`.
+   - Added `madvise(mp, st.st_size, MADV_WILLNEED)` on `ple_iq4_nl.gguf` (cutting `10.73 GiB` PLE registration from `5.16 s → 0.92 s` and eliminating first-touch minor page-fault stalls) and overlapped `!exact_path` (`B > 64`) prefill PCIe PLE lookups on a high-priority `ple_stream` across Layer 0 while keeping `T=1/T=8/DF+Verify` HIP Graphs strictly single-stream (avoiding ROCm's `+75 µs` multi-queue HSA graph signal split).
+
+### 7.3 `5,491 tok/s` Bare-Metal Cold Prefill (`+20%` to `+37%` Speedup)
+
+1. **Eliminating `rocBLAS`'s Mixed `BF16 × BF16 → FP32` Scalar Fallback (`k_bf16_wmma_pf_32x64_f32_amd`):**
+   - Sub-phase CUDA-event profiling at `B = 2048` revealed that `rocBLAS` on `gfx1100` lacks a Tensile WMMA kernel for mixed-type `CUDA_R_16BF` inputs with `CUDA_R_32F` output (`out_f32 = true`), falling back to a `9.1 TFLOPS` scalar kernel that burned **`76.53 ms`** on `80× hc_down_inj [260, 8192]` alone (plus `~25 ms` across `40× moe_router` and `30× gdn_ba`).
+   - Our 80-line bare-metal `32×64` Wave32 `v_wmma_f32_16x16x16_bf16_w32` kernel (`k_bf16_wmma_pf_32x64_f32_amd`, `13.5 KB` LDS = `4` blocks/CU, `N_eff = 288`) slashed `80× hc_down_inj` from **`76.53 ms → 17.63 ms` (`4.34×` faster, `-58.9 ms`)**. We also routed `K = 256` (`hc_up`) directly to `BF16` `rocBLAS`, upgraded `256 < K <= 4096` `FP16` `rocBLAS` to `CUBLAS_COMPUTE_32F`, and pinned `dflash2_commit_ctx` to `BF16` (`allow_fp16_pf = false`) to avoid `65,504` `FP16` overflow in `d_df_k_cache`.
+2. **`0`-Reload `128`-Row Prefill MoE + Nontemporal `d_moe_part8` Infinity Cache Hints + 2-Token `100%`-WMMA QSA:**
+   - Upgraded `k_moe_gu_silu_s8tc_pf_wl` to cache all 64 `Q8_1` K-blocks in `sXq[64][68]` (`0` global activation reloads across row tiles), widened `k_moe_down_s8tc_pf_wl` to `128` rows/block with an outer `kbx` loop (`32,768 → 8,192` blocks/layer = **`-983,040` blocks per 2K chunk**), and annotated single-use `128 MiB` `d_moe_part8` writes/reads with `__builtin_nontemporal_store` / `__builtin_nontemporal_load` (`GLC/SLC` streaming hints preventing `5.12 GiB` of Infinity Cache thrashing across 40 layers), cutting `40×` prefill MoE from **`132.96 → 100.68 ms` (`+32.1%` faster)**.
+   - Added `k_qsa_gqa8_2tok_f16tc_amd`, pairing 2 causal query tokens (`2 × 8 = 16` GQA query heads) to fill all 16 columns of RDNA3's `16×16×16` `FP16` WMMA hardware (`100%` utilization vs `50%`) while halving KV cache HBM reads (`10×` prefill QSA cut from **`26.16 → 18.58 ms`, `+40.8%` faster**).
+
+### 7.4 RDNA3 (`gfx1100`) Negative-Result Silicon Lessons
+
+- **Never Mix `__global__` and `__shared__` Pointers in One C++ Ternary:** Writing `const block_q8_1* x_src = (m == 1) ? global_ptr : shared_ptr;` forces LLVM's AMDGPU backend to lower every load inside `dot256_sub8` to generic 64-bit `flat_load_dword` instead of `ds_read_b32`, doubling `40× MoE T=8` from `3.42 ms` to `6.86 ms`. Keep LDS pointers strictly `__shared__`.
+- **Beware `__builtin_amdgcn_wave_barrier()` Inside Prefetch Loops:** On Wave32, lanes already execute in hardware SIMT lockstep; in LLVM 23, `__builtin_amdgcn_wave_barrier()` emits `s_waitcnt vmcnt(0) expcnt(0) lgkmcnt(0)` (draining all in-flight global memory loads and costing `+178 µs` inside `k_df_lmhead_topk16_stage1_packed`), whereas `asm volatile("" ::: "memory")` prevents compiler reordering across LDS reads/writes with zero `vmcnt(0)` stall.
+
+### 7.5 Phase 6 Profiled Step Latencies & Verified End-to-End Scoreboard
+
+| Measured Step / Suite (`Qwen4-35B-A3B-Plato-v4`, `IQ3_XXS`) | Windows Phase 3 | Pop!_OS Phase 4 | Pop!_OS Phase 5 | **Pop!_OS Phase 6 Final** | Phase 6 Gain |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`T=1` Dense Decode (HIP Graph+Sync)** | `7.908 ms` | `8.325 ms` | `7.226 ms` | **`7.331 ms` (`7.316` best)** | `136.4–138.4 tok/s` roofline |
+| **`40×` MoE (`T=8`)** | `6.656 ms` | `5.142 ms` | `3.918 ms` | **`3.424 ms`** | **`+14.4%` vs P5 / `+94.4%` vs Win** |
+| **`DFlash2` Draft (`5L` HIP Graph)** | — | `1.687 ms` | `1.606 ms` | **`1.290 ms` (`1.564` @ `6K`)** | **`+24.5%` faster vs P5** |
+| **`DF+Verify` Mega-Step (HIP Graph)** | `16.726 ms` | `14.820 ms` | `12.576 ms` | **`12.029 ms` (`13.385` @ `6K`)** | **`+4.5%` vs P5 / `+39.0%` vs Win** |
+| **`PF B=2048` Full Target Body** | — | — | `435.811 ms` | **`332.072 ms` (`6,167 tok/s`)** | **`+31.2%` faster vs P5** |
+| **Cold Raw Prefill (`2K / 4K / 7.5K`)** | — | — | `4,444 / 4,469 / 4,403` | **`5,491 / 5,402 / 5,292 tok/s`** | **`0.37s / 0.76s / 1.42s` cold TTFT** |
+| **Prefix-Cached Prefill (`2K / 4K / 7.5K`)** | — | — | `0.018 s – 0.019 s` | **`0.018 s – 0.019 s`** | **`397,980 tok/s` eff. & `3/3` NIAH** |
+| **Official `HumanEval-164` (`DFLASH2`)** | `408.1` / `481.3` | `468.5` / `528.6` | `517.7` / `589.3` | **`525.7` avg / `599.0` peak** | **`152 / 164` (`92.68% pass@1`)** |
+| **`HumanEval-40` Full-Regen (`DFLASH2`)** | `367.9` / `414.3` | `493.4` / `545.4` | — | **`541.5` avg / `598.3` peak** | **`+48.1 tok/s` avg vs P4** |
+| **`HumanEval-40` Full-Regen (`HYBRID`)** | `447.6` / `619.7` | `585.1` / `770.3` | `—` / `841.2` | **`657.9` avg / `934.6` peak** | **`+93.4 tok/s` peak vs P5** |
+| **Lossless Speculative Parity (`0-DIFF`)** | `1,280 / 1,280` | `1,280 / 1,280` | `2,048 / 2,048` | **`3,015 / 3,015` `0-DIFF PASS`** | `1,258` 5-prompt + `989` 1K + `768` NIAH |
+

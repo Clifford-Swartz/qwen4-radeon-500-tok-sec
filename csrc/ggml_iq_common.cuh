@@ -546,11 +546,44 @@ __device__ __forceinline__ void dot256_sub8_q6_K(
 }
 
 // 8. IQ3_S (1 super-block of 256 = 8 groups of 32)
+template<int GTYPE>
+__host__ __device__ constexpr int iq_grid_u32_words() {
+    if constexpr      (GTYPE == GGML_TYPE_IQ3_S)   return 512;
+    else if constexpr (GTYPE == GGML_TYPE_IQ3_XXS) return 256;
+    else if constexpr (GTYPE == GGML_TYPE_IQ2_XXS) return 512;
+    else if constexpr (GTYPE == GGML_TYPE_IQ2_XS)  return 1024;
+    else if constexpr (GTYPE == GGML_TYPE_IQ2_S)   return 2048;
+    else if constexpr (GTYPE == GGML_TYPE_IQ1_M)   return 2048;
+    else                                           return 1;
+}
+
+template<int GTYPE>
+__device__ __forceinline__ void stage_iq_grid_lds(uint32_t* __restrict__ s_grid, int tid, int block_threads) {
+    if constexpr (GTYPE == GGML_TYPE_IQ3_S) {
+        for (int i = tid; i < 512; i += block_threads) s_grid[i] = iq3s_grid[i];
+    } else if constexpr (GTYPE == GGML_TYPE_IQ3_XXS) {
+        for (int i = tid; i < 256; i += block_threads) s_grid[i] = iq3xxs_grid[i];
+    } else if constexpr (GTYPE == GGML_TYPE_IQ2_XXS) {
+        const uint32_t* src = reinterpret_cast<const uint32_t*>(iq2xxs_grid);
+        for (int i = tid; i < 512; i += block_threads) s_grid[i] = src[i];
+    } else if constexpr (GTYPE == GGML_TYPE_IQ2_XS) {
+        const uint32_t* src = reinterpret_cast<const uint32_t*>(iq2xs_grid);
+        for (int i = tid; i < 1024; i += block_threads) s_grid[i] = src[i];
+    } else if constexpr (GTYPE == GGML_TYPE_IQ2_S) {
+        const uint32_t* src = reinterpret_cast<const uint32_t*>(iq2s_grid);
+        for (int i = tid; i < 2048; i += block_threads) s_grid[i] = src[i];
+    } else if constexpr (GTYPE == GGML_TYPE_IQ1_M) {
+        for (int i = tid; i < 2048; i += block_threads) s_grid[i] = iq1s_grid_gpu[i];
+    } else {
+        (void)s_grid; (void)tid; (void)block_threads;
+    }
+}
+
 template<int B_TOK>
 __device__ __forceinline__ void dot256_sub8_iq3_s(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     const Q4IQ_GLOBAL_AS block_iq3_s* b = as_gptr<block_iq3_s>(row_ptr) + kbx;
     const int iqs = sub8 * 2;
@@ -561,12 +594,13 @@ __device__ __forceinline__ void dot256_sub8_iq3_s(
 
     int gl[4], gh[4];
 #if defined(__HIP_PLATFORM_AMD__)
+    const uint32_t* tbl = iq_grid_override ? static_cast<const uint32_t*>(iq_grid_override) : iq3s_grid;
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
         const uint32_t qw = (l < 2) ? qs_lo : qs_hi;
         const uint32_t sh = (l & 1) * 16;
-        const uint32_t g0 = iq3s_grid[((qw >> sh) & 0xFFu) | ((qh << (8 - 2*l)) & 0x100u)];
-        const uint32_t g1 = iq3s_grid[((qw >> (sh + 8)) & 0xFFu) | ((qh << (7 - 2*l)) & 0x100u)];
+        const uint32_t g0 = tbl[((qw >> sh) & 0xFFu) | ((qh << (8 - 2*l)) & 0x100u)];
+        const uint32_t g1 = tbl[((qw >> (sh + 8)) & 0xFFu) | ((qh << (7 - 2*l)) & 0x100u)];
         apply_signs8_rdna3(g0, g1, (signs32 >> (8 * l)) & 0xFFu, gl[l], gh[l]);
     }
 #else
@@ -604,7 +638,7 @@ template<int B_TOK>
 __device__ __forceinline__ void dot256_sub8_iq3_xxs(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     const Q4IQ_GLOBAL_AS block_iq3_xxs* b = as_gptr<block_iq3_xxs>(row_ptr) + kbx;
     const int iqs = sub8 * 2;
@@ -615,12 +649,13 @@ __device__ __forceinline__ void dot256_sub8_iq3_xxs(
 
     int gl[4], gh[4];
 #if defined(__HIP_PLATFORM_AMD__)
+    const uint32_t* tbl = iq_grid_override ? static_cast<const uint32_t*>(iq_grid_override) : iq3xxs_grid;
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
         const uint32_t qw = (l < 2) ? q3_lo : q3_hi;
         const uint32_t sh = (l & 1) * 16;
-        const uint32_t g0 = iq3xxs_grid[(qw >> sh) & 0xFFu];
-        const uint32_t g1 = iq3xxs_grid[(qw >> (sh + 8)) & 0xFFu];
+        const uint32_t g0 = tbl[(qw >> sh) & 0xFFu];
+        const uint32_t g1 = tbl[(qw >> (sh + 8)) & 0xFFu];
         apply_signs7_rdna3(g0, g1, aux32 >> (7 * l), gl[l], gh[l]);
     }
 #else
@@ -659,7 +694,7 @@ template<int B_TOK>
 __device__ __forceinline__ void dot256_sub8_iq2_s(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     const Q4IQ_GLOBAL_AS block_iq2_s* b = as_gptr<block_iq2_s>(row_ptr) + kbx;
     const uint32_t qs_packed = (uint32_t)get_int_b2_g(b->qs, sub8);
@@ -672,9 +707,10 @@ __device__ __forceinline__ void dot256_sub8_iq2_s(
 
     int gl[4], gh[4];
 #if defined(__HIP_PLATFORM_AMD__)
+    const uint64_t* tbl = iq_grid_override ? static_cast<const uint64_t*>(iq_grid_override) : iq2s_grid;
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
-        const uint64_t g64 = iq2s_grid[((qs_packed >> (8 * l)) & 0xFFu) | ((qh << (8 - 2*l)) & 0x300u)];
+        const uint64_t g64 = tbl[((qs_packed >> (8 * l)) & 0xFFu) | ((qh << (8 - 2*l)) & 0x300u)];
         apply_signs8_rdna3((uint32_t)g64, (uint32_t)(g64 >> 32), (signs32 >> (8 * l)) & 0xFFu, gl[l], gh[l]);
     }
 #else
@@ -714,7 +750,7 @@ template<int B_TOK>
 __device__ __forceinline__ void dot256_sub8_iq2_xs(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     const Q4IQ_GLOBAL_AS block_iq2_xs* b = as_gptr<block_iq2_xs>(row_ptr) + kbx;
     const int iqs = sub8 * 2;
@@ -727,10 +763,11 @@ __device__ __forceinline__ void dot256_sub8_iq2_xs(
 
     int gl[4], gh[4];
 #if defined(__HIP_PLATFORM_AMD__)
+    const uint64_t* tbl = iq_grid_override ? static_cast<const uint64_t*>(iq_grid_override) : iq2xs_grid;
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
         const uint32_t qw = ((l < 2) ? q2_lo : q2_hi) >> ((l & 1) * 16);
-        const uint64_t g64 = iq2xs_grid[qw & 0x1FFu];
+        const uint64_t g64 = tbl[qw & 0x1FFu];
         apply_signs7_rdna3((uint32_t)g64, (uint32_t)(g64 >> 32), (qw >> 9) & 0x7Fu, gl[l], gh[l]);
     }
 #else
@@ -771,7 +808,7 @@ template<int B_TOK>
 __device__ __forceinline__ void dot256_sub8_iq2_xxs(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     const Q4IQ_GLOBAL_AS block_iq2_xxs* b = as_gptr<block_iq2_xxs>(row_ptr) + kbx;
     const int iqs = sub8 * 2;
@@ -780,9 +817,10 @@ __device__ __forceinline__ void dot256_sub8_iq2_xxs(
 
     int gl[4], gh[4];
 #if defined(__HIP_PLATFORM_AMD__)
+    const uint64_t* tbl = iq_grid_override ? static_cast<const uint64_t*>(iq_grid_override) : iq2xxs_grid;
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
-        const uint64_t g64 = iq2xxs_grid[(q2 >> (8 * l)) & 0xFFu];
+        const uint64_t g64 = tbl[(q2 >> (8 * l)) & 0xFFu];
         apply_signs7_rdna3((uint32_t)g64, (uint32_t)(g64 >> 32), aux32 >> (7 * l), gl[l], gh[l]);
     }
 #else
@@ -818,17 +856,18 @@ template<int B_TOK>
 __device__ __forceinline__ void dot256_sub8_iq1_m(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     const Q4IQ_GLOBAL_AS block_iq1_m* b = as_gptr<block_iq1_m>(row_ptr) + kbx;
     const uint32_t qs_packed = (uint32_t)get_int_b4_g(b->qs, sub8);
 
     int g0[4], g1[4];
     float delta[4];
+    const uint32_t* tbl = iq_grid_override ? static_cast<const uint32_t*>(iq_grid_override) : iq1s_grid_gpu;
     #pragma unroll
     for (int l = 0; l < 4; ++l) {
         const uint32_t qhl = b->qh[2 * sub8 + (l >> 1)] >> (4 * (l & 1));
-        const uint32_t grid = iq1s_grid_gpu[((qs_packed >> (8 * l)) & 0xFFu) | ((qhl & 0x07u) << 8)];
+        const uint32_t grid = tbl[((qs_packed >> (8 * l)) & 0xFFu) | ((qhl & 0x07u) << 8)];
         g0[l] = (int)((grid >> 0) & 0x0F0F0F0Fu);
         g1[l] = (int)((grid >> 4) & 0x0F0F0F0Fu);
         delta[l] = (qhl & 0x08u) ? (-1.0f - IQ1M_DELTA) : (-1.0f + IQ1M_DELTA);
@@ -878,7 +917,7 @@ template<int GTYPE, int B_TOK>
 __device__ __forceinline__ void dot256_sub8_typed(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk,
-    float acc[B_TOK], int m_valid = B_TOK
+    float acc[B_TOK], int m_valid = B_TOK, const void* __restrict__ iq_grid_override = nullptr
 ) {
     if constexpr      (GTYPE == GGML_TYPE_Q8_0)    dot256_sub8_q8_0<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
     else if constexpr (GTYPE == GGML_TYPE_Q4_0)    dot256_sub8_q4_0<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
@@ -887,12 +926,12 @@ __device__ __forceinline__ void dot256_sub8_typed(
     else if constexpr (GTYPE == GGML_TYPE_Q4_K)    dot256_sub8_q4_K<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
     else if constexpr (GTYPE == GGML_TYPE_Q5_K)    dot256_sub8_q5_K<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
     else if constexpr (GTYPE == GGML_TYPE_Q6_K)    dot256_sub8_q6_K<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
-    else if constexpr (GTYPE == GGML_TYPE_IQ3_S)   dot256_sub8_iq3_s<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
-    else if constexpr (GTYPE == GGML_TYPE_IQ3_XXS) dot256_sub8_iq3_xxs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
-    else if constexpr (GTYPE == GGML_TYPE_IQ2_S)   dot256_sub8_iq2_s<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
-    else if constexpr (GTYPE == GGML_TYPE_IQ2_XS)  dot256_sub8_iq2_xs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
-    else if constexpr (GTYPE == GGML_TYPE_IQ2_XXS) dot256_sub8_iq2_xxs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
-    else if constexpr (GTYPE == GGML_TYPE_IQ1_M)   dot256_sub8_iq1_m<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
+    else if constexpr (GTYPE == GGML_TYPE_IQ3_S)   dot256_sub8_iq3_s<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
+    else if constexpr (GTYPE == GGML_TYPE_IQ3_XXS) dot256_sub8_iq3_xxs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
+    else if constexpr (GTYPE == GGML_TYPE_IQ2_S)   dot256_sub8_iq2_s<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
+    else if constexpr (GTYPE == GGML_TYPE_IQ2_XS)  dot256_sub8_iq2_xs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
+    else if constexpr (GTYPE == GGML_TYPE_IQ2_XXS) dot256_sub8_iq2_xxs<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
+    else if constexpr (GTYPE == GGML_TYPE_IQ1_M)   dot256_sub8_iq1_m<B_TOK>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
 }
 
 #if defined(__HIP_PLATFORM_AMD__)
@@ -902,9 +941,9 @@ template<int GTYPE, int M_MAX>
 __device__ __forceinline__ void dot256_sub8_typed_dyn_amd(
     const void* __restrict__ row_ptr, int kbx, int sub8,
     const block_q8_1* __restrict__ x_q8, int x_stride_blk, int m_valid,
-    float acc[M_MAX]
+    float acc[M_MAX], const void* __restrict__ iq_grid_override = nullptr
 ) {
-    dot256_sub8_typed<GTYPE, M_MAX>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid);
+    dot256_sub8_typed<GTYPE, M_MAX>(row_ptr, kbx, sub8, x_q8, x_stride_blk, acc, m_valid, iq_grid_override);
 }
 #endif
 

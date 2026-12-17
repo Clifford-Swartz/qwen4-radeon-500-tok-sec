@@ -43,7 +43,7 @@ ENGINE_CMD="\"${BIN}\" \
   --kv bf16 --max-seq 65536 --vram-reserve-mb 1024 --serve-stdin"
 
 IDLE_UNLOAD_SEC="${IDLE_UNLOAD_SEC:-1200}"
-echo "Starting Qwen4-35B-A3B-Plato-v4 (Pop!_OS ROCm 7.14 Phase 5 Fast-Load, mode=${MODE}, idle_unload=${IDLE_UNLOAD_SEC}s) on http://127.0.0.1:${PORT}/v1 ..."
+echo "Starting Qwen4-35B-A3B-Plato-v4 (Pop!_OS ROCm 7.14 Phase 6 Fast-Load, mode=${MODE}, idle_unload=${IDLE_UNLOAD_SEC}s) on http://127.0.0.1:${PORT}/v1 ..."
 exec "$PYTHON_BIN" "${SCRIPT_DIR}/tools/serve.py" \
   --host 127.0.0.1 --port "$PORT" \
   --models-dir "${MODELS_DIR}/qwen4_fast" \

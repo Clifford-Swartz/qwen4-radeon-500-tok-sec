@@ -1016,13 +1016,33 @@ __global__ void __launch_bounds__(256) k_moe_down_t1(
     int k = blockIdx.x;
     int local_row = threadIdx.x >> 4; // 0..15 (16 lanes per row)
     int lane = threadIdx.x & 15;      // 0..15
-    int row = blockIdx.y * 16 + local_row;
-    if (row >= HIDDEN_SIZE) return;
-
-    int exp_id = topk_ids[k];
-    const uint8_t* dp = exp_ptrs[exp_id] + dn_off + (size_t)row * dn_row_bytes;
     int sub8 = lane & 7;
     int kbx  = lane >> 3; // 0 or 1
+    int exp_id = topk_ids[k];
+
+#if defined(__HIP_PLATFORM_AMD__)
+    const uint8_t* exp_dn = exp_ptrs[exp_id] + dn_off;
+    const block_q8_1* bx = inter_q8 + k * 16;
+    float tw = topk_w[k];
+    int row_base = blockIdx.y * 64 + local_row;
+    #pragma unroll 1
+    for (int ri = 0; ri < 4; ++ri) {
+        int row = row_base + ri * 16;
+        if (row >= HIDDEN_SIZE) break;
+        const uint8_t* dp = exp_dn + (size_t)row * dn_row_bytes;
+        float acc[1] = {0.0f};
+        dot256_sub8_typed<DN_TYPE, 1>(dp, kbx, sub8, bx, 16, acc);
+        float s = acc[0];
+        s += __shfl_xor_sync(0xFFFFFFFFu, s, 8);
+        s += __shfl_xor_sync(0xFFFFFFFFu, s, 4);
+        s += __shfl_xor_sync(0xFFFFFFFFu, s, 2);
+        s += __shfl_xor_sync(0xFFFFFFFFu, s, 1);
+        if (lane == 0) moe_part8[(size_t)k * HIDDEN_SIZE + row] = s * tw;
+    }
+#else
+    int row = blockIdx.y * 16 + local_row;
+    if (row >= HIDDEN_SIZE) return;
+    const uint8_t* dp = exp_ptrs[exp_id] + dn_off + (size_t)row * dn_row_bytes;
 
     float acc[1] = {0.0f};
     dot256_sub8_typed<DN_TYPE, 1>(dp, kbx, sub8, inter_q8 + k * 16, 16, acc);
@@ -1035,6 +1055,7 @@ __global__ void __launch_bounds__(256) k_moe_down_t1(
     if (lane == 0) {
         moe_part8[(size_t)k * HIDDEN_SIZE + row] = s * topk_w[k];
     }
+#endif
 }
 
 // Grouped Multi-Token MoE (T = 2..512): groups (tok, slot) by expert_id for up to 8x weight reuse!

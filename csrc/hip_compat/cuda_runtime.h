@@ -38,10 +38,17 @@ using cudaDeviceProp = hipDeviceProp_t;
 #ifndef cudaStreamCaptureModeGlobal
 #define cudaStreamCaptureModeGlobal hipStreamCaptureModeGlobal
 #endif
+#ifndef cudaStreamNonBlocking
+#define cudaStreamNonBlocking hipStreamNonBlocking
+#endif
+#ifndef cudaEventDisableTiming
+#define cudaEventDisableTiming hipEventDisableTiming
+#endif
 
 // ---- Runtime API mappings ----
 #define cudaGetErrorString        hipGetErrorString
 #define cudaGetDeviceProperties   hipGetDeviceProperties
+#define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
 #define cudaMemGetInfo            hipMemGetInfo
 #define cudaMalloc                hipMalloc
 #define cudaFree                  hipFree
@@ -55,10 +62,13 @@ using cudaDeviceProp = hipDeviceProp_t;
 #define cudaMemset                hipMemset
 #define cudaMemsetAsync           hipMemsetAsync
 #define cudaStreamCreate          hipStreamCreate
+#define cudaStreamCreateWithPriority hipStreamCreateWithPriority
 #define cudaStreamDestroy         hipStreamDestroy
 #define cudaStreamSynchronize     hipStreamSynchronize
+#define cudaStreamWaitEvent       hipStreamWaitEvent
 #define cudaDeviceSynchronize     hipDeviceSynchronize
 #define cudaEventCreate           hipEventCreate
+#define cudaEventCreateWithFlags  hipEventCreateWithFlags
 #define cudaEventDestroy          hipEventDestroy
 #define cudaEventRecord           hipEventRecord
 #define cudaEventSynchronize      hipEventSynchronize
