@@ -539,8 +539,8 @@ __global__ void __launch_bounds__(128) k_dequant_s8tc_to_half(
     int gth  = lane & 3;
     constexpr size_t TB = s8tc_tile_bytes<GTYPE>();
 
-    uint32_t a0, a1, a2, a3;
-    float dw0, dm0, dw1, dm1;
+    uint32_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u;
+    float dw0 = 0.0f, dm0 = 0.0f, dw1 = 0.0f, dm1 = 0.0f;
 #if defined(__HIP_PLATFORM_AMD__) && USE_AMD_WMMA_S8TC
     v4i32_amd wv = unpack_s8tc_half_amd<GTYPE>(W_tiles + (size_t)wid * TB, lane, dw0, dm0);
     int l16 = lane & 15, half = lane >> 4;
@@ -572,7 +572,9 @@ __global__ void __launch_bounds__(128) k_dequant_s8tc_to_half(
     }
     return;
 #endif
-    unpack_s8tc_tile<GTYPE>(W_tiles + (size_t)wid * TB, lane, gid, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
+    if (tile_idx < n_tiles) {
+        unpack_s8tc_tile<GTYPE>(W_tiles + (size_t)wid * TB, lane, gid, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
+    }
 
     auto store4 = [&](int r, int k_off, uint32_t word, float dw, float dm, bool is_hi_q6) {
         if (r >= N) return;
@@ -624,8 +626,8 @@ __global__ void __launch_bounds__(128) k_dequant_s8tc_to_bf16(
     int gth  = lane & 3;
     constexpr size_t TB = s8tc_tile_bytes<GTYPE>();
 
-    uint32_t a0, a1, a2, a3;
-    float dw0, dm0, dw1, dm1;
+    uint32_t a0 = 0u, a1 = 0u, a2 = 0u, a3 = 0u;
+    float dw0 = 0.0f, dm0 = 0.0f, dw1 = 0.0f, dm1 = 0.0f;
 #if defined(__HIP_PLATFORM_AMD__) && USE_AMD_WMMA_S8TC
     int l16 = lane & 15, half = lane >> 4;
     int r = tile_idx * 16 + l16;
@@ -663,7 +665,9 @@ __global__ void __launch_bounds__(128) k_dequant_s8tc_to_bf16(
     }
     return;
 #endif
-    unpack_s8tc_tile<GTYPE>(W_tiles + (size_t)wid * TB, lane, gid, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
+    if (tile_idx < n_tiles) {
+        unpack_s8tc_tile<GTYPE>(W_tiles + (size_t)wid * TB, lane, gid, a0, a1, a2, a3, dw0, dm0, dw1, dm1);
+    }
 
     auto store4 = [&](int r, int k_off, uint32_t word, float dw, float dm, bool is_hi_q6) {
         if (r >= N_lim) return;
@@ -1452,7 +1456,32 @@ __global__ void __launch_bounds__(256) k_df_gather_supp_q4(
         if (half == 0) dst->d[l16] = __float2half(0.0f);
     }
 #else
-    (void)full_lm_q4; (void)supp_ids; (void)dst_supp_tiles; (void)tidx;
+    int gid  = lane >> 2; // 0..7
+    int gth  = lane & 3;  // 0..3
+    int tok0 = supp_ids[tidx * 16 + gid];
+    int tok1 = supp_ids[tidx * 16 + gid + 8];
+    s8tc_tile_q4_0* dst = dst_supp_tiles + (size_t)tidx * 64 + blk;
+    uint32_t qx = 0x88888888u, qy = 0x88888888u;
+    half d0 = __float2half(0.0f), d1 = __float2half(0.0f);
+    if (tok0 >= 0 && tok0 < VOCAB_SIZE) {
+        const s8tc_tile_q4_0* s0 = full_lm_q4 + (size_t)(tok0 >> 4) * 64 + blk;
+        int sub0 = tok0 & 15;
+        uint2 sq0 = s0->q[((sub0 & 7) << 2) + gth];
+        qx = (sub0 & 8) ? sq0.y : sq0.x;
+        d0 = s0->d[sub0];
+    }
+    if (tok1 >= 0 && tok1 < VOCAB_SIZE) {
+        const s8tc_tile_q4_0* s1 = full_lm_q4 + (size_t)(tok1 >> 4) * 64 + blk;
+        int sub1 = tok1 & 15;
+        uint2 sq1 = s1->q[((sub1 & 7) << 2) + gth];
+        qy = (sub1 & 8) ? sq1.y : sq1.x;
+        d1 = s1->d[sub1];
+    }
+    dst->q[lane] = make_uint2(qx, qy);
+    if (gth == 0) {
+        dst->d[gid]     = d0;
+        dst->d[gid + 8] = d1;
+    }
 #endif
 }
 
@@ -1622,9 +1651,12 @@ __global__ void __launch_bounds__(128) k_df_lmhead_topk16_stage1_packed(
         }
     }
 #else
-    (void)supp_tiles; (void)supp_ids; (void)d_n_supp_tiles;
     int gw = blockIdx.x * 4 + wid, tw = gridDim.x * 4;
-    int n_tiles = (vocab_limit + 15) >> 4;
+    int n_static = (vocab_limit + 15) >> 4;
+    int n_spec   = (vocab_limit < 248032) ? ((VOCAB_SIZE - 248032) >> 4) : 0;
+    int n_supp   = (vocab_limit < VOCAB_SIZE && supp_tiles != nullptr && supp_ids != nullptr && d_n_supp_tiles != nullptr)
+                 ? d_n_supp_tiles[0] : 0;
+    int n_total  = n_static + n_spec + n_supp;
 
     __shared__ float s_v[4][7][16];
     __shared__ int   s_i[4][7][16];
@@ -1639,29 +1671,29 @@ __global__ void __launch_bounds__(128) k_df_lmhead_topk16_stage1_packed(
     if (lane < 7) { s_min[wid][lane] = -1e30f; s_min_pos[wid][lane] = 0; }
     __syncwarp();
 
-    auto process_tile = [&](int tile_idx) {
-        int row0 = tile_idx * 16;
-        const uint8_t* tp = W_tiles + (size_t)tile_idx * n_blks * TB;
+    for (int vt = gw; vt < n_total; vt += tw) {
+        const uint8_t* tp = nullptr;
+        int tile_kind = 0;
+        int row0      = 0;
+        int ut        = 0;
+        if (vt < n_static) {
+            tp = W_tiles + (size_t)vt * n_blks * TB;
+            row0 = vt * 16;
+        } else if (vt < n_static + n_spec) {
+            int st = (248032 >> 4) + (vt - n_static);
+            tp = W_tiles + (size_t)st * n_blks * TB;
+            row0 = st * 16;
+            tile_kind = 1;
+        } else {
+            ut = vt - n_static - n_spec;
+            tp = supp_tiles + (size_t)ut * n_blks * TB;
+            tile_kind = 2;
+        }
         float acc[1][4] = {{0,0,0,0}};
         for (int blk = 0; blk < n_blks; ++blk) {
             mma_packed_tile_step<GTYPE, 1>(tp + (size_t)blk * TB, X_q8, n_blks, blk, 7, lane, gid, gth, acc);
         }
         bool beat = false;
-#if defined(__HIP_PLATFORM_AMD__) && USE_AMD_WMMA_S8TC
-        int l16 = lane & 15, half = lane >> 4;
-        #pragma unroll
-        for (int e = 0; e < 4; ++e) {
-            int t = 2 * e + half;
-            if (t < 7 && acc[0][e] > s_min[wid][t]) beat = true;
-        }
-        if (__any_sync(0xFFFFFFFFu, beat)) {
-            #pragma unroll
-            for (int e = 0; e < 4; ++e) {
-                int t = 2 * e + half;
-                if (t < 7) s_tile[wid][t][l16] = acc[0][e];
-            }
-            __syncwarp();
-#else
         int t0 = 2 * gth + 0, t1 = 2 * gth + 1;
         if (t0 < 7) {
             float mn = s_min[wid][t0];
@@ -1675,14 +1707,21 @@ __global__ void __launch_bounds__(128) k_df_lmhead_topk16_stage1_packed(
             if (t0 < 7) { s_tile[wid][t0][gid] = acc[0][0]; s_tile[wid][t0][gid + 8] = acc[0][2]; }
             if (t1 < 7) { s_tile[wid][t1][gid] = acc[0][1]; s_tile[wid][t1][gid + 8] = acc[0][3]; }
             __syncwarp();
-#endif
             if (lane < 7) {
                 int s = lane;
                 float mn = s_min[wid][s];
                 int mp = s_min_pos[wid][s];
                 for (int r = 0; r < 16; ++r) {
-                    int gr = row0 + r;
-                    if (gr >= VOCAB_SIZE) break;
+                    int gr = -1;
+                    if (tile_kind == 0) {
+                        gr = row0 + r;
+                        if (gr >= vocab_limit && gr < 248032) gr = -1;
+                    } else if (tile_kind == 1) {
+                        gr = row0 + r;
+                    } else {
+                        gr = supp_ids[ut * 16 + r];
+                    }
+                    if (gr < 0 || gr >= VOCAB_SIZE) continue;
                     float val = s_tile[wid][s][r];
                     if (val > mn) {
                         s_v[wid][s][mp] = val;
@@ -1698,13 +1737,6 @@ __global__ void __launch_bounds__(128) k_df_lmhead_topk16_stage1_packed(
             }
             __syncwarp();
         }
-    };
-
-    for (int tile_idx = gw; tile_idx < n_tiles; tile_idx += tw) {
-        process_tile(tile_idx);
-    }
-    if (vocab_limit < 248096 && gw < 4) {
-        process_tile((248032 / 16) + gw);
     }
 
     __syncthreads();
