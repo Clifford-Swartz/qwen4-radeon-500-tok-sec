@@ -4,7 +4,7 @@ Bare-metal **ROCm 7.14 (`LLVM 23`) HIP C++ & RDNA3 ISA** inference engine for **
 
 Sustains **`525.7 tok/s` average / `599.0 tok/s` peak** across all 164 official `HumanEval` problems in `DFLASH2` mode (**`92.68% pass@1`**, `152 / 164`), **`934.6 tok/s` peak (`657.9 tok/s` avg)** on `HumanEval-40` full-regen in `HYBRID` mode (`1,154.8 tok/s` on `1K` code edits), **`5,490.9 tok/s` cold raw prefill** (`6,167 tok/s` pure target body; `0.018 s` prefix-cached TTFT), and **`138.4 tok/s` (`7.226–7.331 ms/step`)** in `NOSPEC` single-stream decode (**`83.5%` of the card's physical `960 GB/s` GDDR6 bandwidth roofline**)—with **`100%` bit-exact `0-DIFF` lossless verification parity**.
 
-For the complete engineering write-up, step-latency breakdown, and RDNA3 silicon analysis (Phases 4, 5, and 6), see **[PHASE4_LINUX_ROCM_WHITEPAPER_ADDENDUM.md](PHASE4_LINUX_ROCM_WHITEPAPER_ADDENDUM.md)**.
+For the complete engineering write-up, step-latency breakdown, and RDNA3 silicon analysis (Phases 4, 5, and 6), see **[PHASE4_LINUX_ROCM_WHITEPAPER_ADDENDUM.md](PHASE4_LINUX_ROCM_WHITEPAPER_ADDENDUM.md)**. Ready-to-run `.q4iq` + `DFlash2` + `PLE` weights and `450`-matrix surgical deltas are published on Hugging Face at **[`smoothovalrock/Qwen4-35B-A3B-Plato-v5`](https://huggingface.co/smoothovalrock/Qwen4-35B-A3B-Plato-v5)**.
 
 ---
 
@@ -40,14 +40,26 @@ For the complete engineering write-up, step-latency breakdown, and RDNA3 silicon
 ## Build & Run
 
 ```bash
-# Optional: uncork RX 7900 XTX to COMPUTE power profile + 2301 MHz FCLK / 1249 MHz MCLK
+# 1. Download ready-to-run Plato-v5 .q4iq + DFlash2 + PLE bundle from Hugging Face
+hf download smoothovalrock/Qwen4-35B-A3B-Plato-v5 --include "q4iq-IQ3_XXS/*" --local-dir ~/models/plato-v5
+
+# 2. Optional: uncork RX 7900 XTX to COMPUTE power profile + 2301 MHz FCLK / 1249 MHz MCLK
 sudo ./uncork_7900xtx.sh
 
-# Compile with ROCm 7.14 LLVM 23 (or system hipcc)
+# 3. Compile with ROCm 7.14 LLVM 23 / system hipcc (or ./build_cuda_linux.sh on NVIDIA SM86/SM89/SM90)
 ./build_hip_linux.sh
 
-# Launch OpenAI-compatible HTTP server (DFLASH2 / HYBRID speculative engine)
-MODELS_DIR=/path/to/models ./start_plato_v4_hip_linux.sh 8080 hybrid
+# 4. Launch OpenAI-compatible HTTP server (DFLASH2 / HYBRID speculative engine)
+EXT4_DIR=~/models/plato-v5/q4iq-IQ3_XXS ./start_plato_v5_hip_linux.sh 8080 hybrid
+```
+
+To patch an existing `plato_v4_iq3xxs.q4iq` (or any `Qwen4-35B-A3B` `.gguf`) directly in ~17s on CPU with zero MoE expert re-quantization:
+
+```bash
+python3 tools/patch_qwen4_v5.py \
+  --src ~/models/plato_v4_iq3xxs.q4iq \
+  --dst ~/models/plato_v5_iq3xxs.q4iq \
+  --delta plato_v5_from_v4_clean_delta.safetensors
 ```
 
 ## License

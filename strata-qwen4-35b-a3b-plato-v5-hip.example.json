@@ -1,0 +1,14 @@
+{
+  "exe": "/path/to/qwen4-radeon-500-tok-sec/start_plato_v5_hip_linux.sh",
+  "cwd": "/path/to/qwen4-radeon-500-tok-sec",
+  "model_name": "qwen4-35b-a3b-plato-v5",
+  "aliases": [
+    "qwen4-35b-a3b-plato-v5-hip",
+    "Qwen4-35B-A3B-Plato-v5",
+    "qwen4-35b-a3b"
+  ],
+  "backend": "qwen4_fast_hip",
+  "mode": "hybrid",
+  "port": 18881,
+  "keep_warm": true
+}
