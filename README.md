@@ -64,4 +64,4 @@ python3 tools/patch_qwen4_v5.py \
 
 ## License
 
-MIT
+MIT + NO CLAUDE License (`MITNC-1.0` / `LicenseRef-MITNC-1.0`) — see [`LICENSE`](./LICENSE).
